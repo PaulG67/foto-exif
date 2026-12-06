@@ -412,11 +412,12 @@
           <select id="dupRoot">
             <option value="photos">/photos</option>
             <option value="export">/export</option>
+            <option value="disk">Dieser PC (C:\)</option>
           </select>
         </label>
         <label class="field" style="flex:1">
           <span>Ordner</span>
-          <input type="text" id="dupPath" placeholder="leer = ganzer Speicherort, z.B. 2024/Urlaub" />
+          <input type="text" id="dupPath" placeholder="leer = ganzer Speicherort, z.B. 2024/Urlaub oder C:/Bilder" />
         </label>
         <label class="field">
           <span>Ähnlichkeit</span>
@@ -2146,8 +2147,32 @@
 
     const dupState = { root: "photos", path: "", sets: [] };
 
-    function dupRootLabel() {
-      return dupState.root === "export" ? "/export" : "/photos";
+    function normalizeDupPath(raw) {
+      let path = String(raw || "").trim().replace(/\\/g, "/");
+      if (dupState.root === "disk") return path.replace(/\/+$/, "");
+      return path.replace(/^\/+/, "");
+    }
+
+    function dupParentPath(path) {
+      if (dupState.root !== "disk") {
+        const parts = path.split("/").filter(Boolean);
+        parts.pop();
+        return parts.join("/");
+      }
+      const norm = normalizeDupPath(path);
+      if (!norm || /^[A-Za-z]:$/i.test(norm)) return "";
+      const idx = norm.lastIndexOf("/");
+      if (idx <= 2) return norm.slice(0, 2).toUpperCase();
+      return norm.slice(0, idx);
+    }
+
+    function dupWhere() {
+      if (dupState.root === "disk") {
+        if (!dupState.path) return "Dieser PC";
+        return dupState.path.replace(/\//g, "\\");
+      }
+      const base = dupState.root === "export" ? "/export" : "/photos";
+      return dupState.path ? `${base}/${dupState.path}` : base;
     }
 
     function dupStatus(msg, kind = "") {
@@ -2171,7 +2196,10 @@
           return;
         }
         $("dupPath").value = dupState.path;
-        const here = dupState.path ? `${dupRootLabel()}/${dupState.path}` : dupRootLabel();
+        const here = dupWhere();
+        if (data.hint && !(data.dirs || []).length) {
+          dupStatus(data.hint, "err");
+        }
         const buttons = (data.dirs || []).map(
           (d) => `<button type="button" data-path="${escapeHtml(d.path)}">${escapeHtml(d.name)}</button>`
         );
@@ -2223,25 +2251,27 @@
     }
 
     $("dupRoot").addEventListener("change", () => {
-      dupState.root = $("dupRoot").value === "export" ? "export" : "photos";
-      dupState.path = "";
+      const value = $("dupRoot").value;
+      dupState.root = value === "export" || value === "disk" ? value : "photos";
+      dupState.path = dupState.root === "disk" ? "C:" : "";
+      $("dupPath").placeholder = dupState.root === "disk"
+        ? "C:/ oder ein Unterordner, z.B. C:/Users/paul/Pictures"
+        : "leer = ganzer Speicherort, z.B. 2024/Urlaub";
       $("dupResults").innerHTML = "";
       dupState.sets = [];
       updateDupDeleteButton();
       loadDupDirs();
     });
     $("btnDupUp").addEventListener("click", () => {
-      const parts = dupState.path.split("/").filter(Boolean);
-      parts.pop();
-      dupState.path = parts.join("/");
+      dupState.path = dupParentPath(dupState.path);
       loadDupDirs();
     });
     $("dupPath").addEventListener("change", () => {
-      dupState.path = $("dupPath").value.trim().replace(/^\/+/, "").replace(/\\/g, "/");
+      dupState.path = normalizeDupPath($("dupPath").value);
       loadDupDirs();
     });
     $("btnDupScan").addEventListener("click", async () => {
-      dupState.path = $("dupPath").value.trim().replace(/^\/+/, "").replace(/\\/g, "/");
+      dupState.path = normalizeDupPath($("dupPath").value);
       $("btnDupScan").disabled = true;
       dupStatus("Vergleiche Fotos… das kann bei vielen Dateien eine Weile dauern.");
       $("dupResults").innerHTML = "";
@@ -2262,7 +2292,7 @@
           return;
         }
         renderDupResults(data.sets || []);
-        const where = dupState.path ? `${dupRootLabel()}/${dupState.path}` : dupRootLabel();
+        const where = dupWhere();
         const extra = data.error_count ? `, ${data.error_count} Datei(en) nicht lesbar` : "";
         dupStatus(
           data.groups

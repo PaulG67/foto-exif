@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import string
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -71,6 +72,42 @@ def create_app() -> Flask:
             abort(400, f"Pfad ausserhalb von /{root_name}")
         return target
 
+    def list_windows_drives() -> list[str]:
+        if os.name != "nt":
+            return []
+        found = []
+        for letter in string.ascii_uppercase:
+            root = Path(f"{letter}:/")
+            if root.exists():
+                found.append(letter)
+        return found
+
+    def safe_disk_path(raw: str) -> Path:
+        """Absolute path on a local Windows drive, e.g. C:/Fotos/2024."""
+        if os.name != "nt":
+            abort(400, "Laufwerke wie C:\\ sind nur sichtbar, wenn die App auf Windows läuft")
+        text = (raw or "").strip().replace("\\", "/").rstrip("/")
+        if len(text) < 2 or text[1] != ":":
+            abort(400, "Pfad muss mit einem Laufwerk beginnen, z.B. C:/Fotos")
+        drive = text[0].upper()
+        rest = text[2:].lstrip("/")
+        if any(part == ".." for part in rest.split("/")):
+            abort(400, "Ungueltiger Pfad")
+        base = Path(f"{drive}:/")
+        if not base.exists():
+            abort(400, f"Laufwerk {drive}: nicht gefunden")
+        target = (base / rest).resolve() if rest else base.resolve()
+        try:
+            target.relative_to(base.resolve())
+        except ValueError:
+            abort(400, "Pfad ausserhalb des Laufwerks")
+        return target
+
+    def disk_display_path(drive_root: Path, rel: str) -> str:
+        drive = drive_root.drive  # C:
+        rel = (rel or "").replace("\\", "/").lstrip("/")
+        return f"{drive}/{rel}" if rel else drive
+
     def rel_of(path: Path, root_name: str = "photos") -> str:
         root = root_of(root_name)
         return path.resolve().relative_to(root).as_posix()
@@ -93,7 +130,24 @@ def create_app() -> Flask:
     def browse():
         root_name = request.args.get("root", "photos")
         rel = request.args.get("path", "")
-        folder = safe_path(rel, root_name)
+        if root_name == "disk" and not (rel or "").strip():
+            drives = list_windows_drives()
+            return jsonify(
+                {
+                    "root": "disk",
+                    "path": "",
+                    "dirs": [{"name": f"{letter}:\\", "path": f"{letter}:"} for letter in drives],
+                    "files": [],
+                    "windows": os.name == "nt",
+                    "hint": ""
+                    if drives
+                    else "Kein Laufwerk sichtbar. C:\\ gibt es nur, wenn diese App auf dem Windows-PC läuft.",
+                }
+            )
+        if root_name == "disk":
+            folder = safe_disk_path(rel)
+        else:
+            folder = safe_path(rel, root_name)
         if not folder.exists():
             abort(404, "Ordner nicht gefunden")
         if not folder.is_dir():
@@ -109,9 +163,27 @@ def create_app() -> Flask:
         for entry in entries:
             if entry.name.startswith("."):
                 continue
-            if entry.is_dir():
-                dirs.append({"name": entry.name, "path": rel_of(entry, root_name)})
-            elif entry.is_file() and entry.suffix.lower() in JPEG_EXTS:
+            try:
+                if not entry.is_dir():
+                    is_dir = False
+                else:
+                    is_dir = True
+            except OSError:
+                continue
+            if is_dir:
+                try:
+                    if root_name == "disk":
+                        anchor = Path(folder.anchor).resolve()
+                        child = disk_display_path(
+                            anchor,
+                            entry.resolve().relative_to(anchor).as_posix(),
+                        )
+                    else:
+                        child = rel_of(entry, root_name)
+                except (OSError, ValueError):
+                    continue
+                dirs.append({"name": entry.name, "path": child})
+            elif entry.is_file() and entry.suffix.lower() in JPEG_EXTS and root_name != "disk":
                 meta = read_exif_meta(entry)
                 files.append(
                     {
@@ -147,7 +219,10 @@ def create_app() -> Flask:
     @app.get("/api/thumb")
     def thumb():
         root_name = request.args.get("root", "photos")
-        path = safe_path(request.args.get("path", ""), root_name)
+        if root_name == "disk":
+            path = safe_disk_path(request.args.get("path", ""))
+        else:
+            path = safe_path(request.args.get("path", ""), root_name)
         if not path.is_file():
             abort(404)
         try:
@@ -472,10 +547,15 @@ def create_app() -> Flask:
             threshold = int(data.get("threshold", 10))
         except (TypeError, ValueError):
             return jsonify({"ok": False, "error": "Ungueltiger Schwellwert"}), 400
-        if root_name not in ROOTS:
+        if root_name != "disk" and root_name not in ROOTS:
             return jsonify({"ok": False, "error": "Ungueltiger Root"}), 400
         try:
-            folder = safe_path(rel, root_name)
+            if root_name == "disk":
+                folder = safe_disk_path(rel)
+                scan_root = Path(folder.anchor).resolve()
+            else:
+                folder = safe_path(rel, root_name)
+                scan_root = root_of(root_name)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         if not folder.is_dir():
@@ -483,12 +563,16 @@ def create_app() -> Flask:
         try:
             result = find_duplicates(
                 folder,
-                root_of(root_name),
+                scan_root,
                 recursive=recursive,
                 threshold=threshold,
             )
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
+        if root_name == "disk" and result.get("ok"):
+            for group in result.get("sets") or []:
+                for item in group.get("files") or []:
+                    item["path"] = disk_display_path(scan_root, item.get("path") or "")
         result["root"] = root_name
         result["path"] = rel
         status = 200 if result.get("ok") else 400
@@ -501,14 +585,14 @@ def create_app() -> Flask:
         paths = data.get("paths") or []
         if not paths:
             return jsonify({"ok": False, "error": "Keine Dateien"}), 400
-        if root_name not in ROOTS:
+        if root_name != "disk" and root_name not in ROOTS:
             return jsonify({"ok": False, "error": "Ungueltiger Root"}), 400
 
         deleted = []
         errors = []
         for rel in paths:
             try:
-                path = safe_path(rel, root_name)
+                path = safe_disk_path(rel) if root_name == "disk" else safe_path(rel, root_name)
                 if not path.is_file() or path.suffix.lower() not in JPEG_EXTS:
                     raise ValueError("Keine JPEG-Datei")
                 path.unlink()

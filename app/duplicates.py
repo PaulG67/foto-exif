@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -59,17 +60,36 @@ def _sharpness(im: Image.Image) -> float:
 
 
 def _iter_jpegs(folder: Path, root: Path, recursive: bool):
-    iterator = folder.rglob("*") if recursive else folder.iterdir()
-    for path in iterator:
-        if not path.is_file() or path.name.startswith("."):
-            continue
+    def accept(path: Path):
+        if path.name.startswith("."):
+            return False
         if path.suffix.lower() not in JPEG_EXTS:
-            continue
+            return False
         try:
+            if not path.is_file():
+                return False
             path.resolve().relative_to(root)
-        except ValueError:
-            continue
-        yield path
+        except (OSError, ValueError):
+            return False
+        return True
+
+    if not recursive:
+        try:
+            children = list(folder.iterdir())
+        except OSError:
+            return
+        for path in children:
+            if accept(path):
+                yield path
+        return
+
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        dirnames[:] = [name for name in dirnames if not name.startswith(".")]
+        base = Path(dirpath)
+        for name in filenames:
+            path = base / name
+            if accept(path):
+                yield path
 
 
 def _annotate(files: list[dict]) -> None:
