@@ -12,6 +12,7 @@ from pathlib import Path
 from flask import Flask, abort, jsonify, render_template, request, send_file
 from PIL import Image, ImageOps
 
+from app.duplicates import find_duplicates
 from app.exif_utils import DEFAULT_SCAN_TAG, patch_exif_dates, read_exif_meta, rotate_jpeg
 from app.image_edit import (
     apply_image_adjustments,
@@ -460,6 +461,38 @@ def create_app() -> Flask:
                 "errors": errors,
             }
         )
+
+    @app.post("/api/duplicates")
+    def duplicates():
+        data = request.get_json(force=True, silent=True) or {}
+        root_name = data.get("root") or "photos"
+        rel = data.get("path") or ""
+        recursive = bool(data.get("recursive", True))
+        try:
+            threshold = int(data.get("threshold", 10))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ungueltiger Schwellwert"}), 400
+        if root_name not in ROOTS:
+            return jsonify({"ok": False, "error": "Ungueltiger Root"}), 400
+        try:
+            folder = safe_path(rel, root_name)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        if not folder.is_dir():
+            return jsonify({"ok": False, "error": "Ordner nicht gefunden"}), 404
+        try:
+            result = find_duplicates(
+                folder,
+                root_of(root_name),
+                recursive=recursive,
+                threshold=threshold,
+            )
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        result["root"] = root_name
+        result["path"] = rel
+        status = 200 if result.get("ok") else 400
+        return jsonify(result), status
 
     @app.post("/api/delete")
     def delete_files():

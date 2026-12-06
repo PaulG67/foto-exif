@@ -192,6 +192,40 @@
       border: 1px solid #c9e2de; border-radius: 10px; padding: .7rem .8rem;
     }
     .photos-only.hidden { display: none !important; }
+    .is-hidden { display: none !important; }
+    .dup-panel { display: grid; gap: 1rem; }
+    .dup-tools {
+      display: flex; flex-wrap: wrap; gap: .75rem; align-items: end;
+      background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+      box-shadow: var(--shadow); padding: 1rem;
+    }
+    .dup-tools .field > span {
+      font-size: .75rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+    }
+    .dup-tools input[type="text"], .dup-tools select {
+      font: inherit; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 10px; background: #fff;
+    }
+    .dup-tools input[type="text"] { min-width: 16rem; }
+    .dup-dirs { display: flex; flex-wrap: wrap; gap: .4rem; }
+    .dup-dirs button { padding: .4rem .7rem; font-size: .85rem; }
+    .dup-group {
+      background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+      box-shadow: var(--shadow); padding: .9rem 1rem 1rem;
+    }
+    .dup-group h3 { margin: 0 0 .75rem; font-size: 1rem; }
+    .dup-row {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .75rem;
+    }
+    .dup-card {
+      border: 2px solid var(--line); border-radius: 12px; background: #fff; overflow: hidden;
+    }
+    .dup-card.is-keep { border-color: var(--ok); }
+    .dup-card.is-drop { border-color: #e7b3ae; }
+    .dup-card img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #d7dee6; }
+    .dup-card .body { padding: .55rem .65rem .7rem; display: grid; gap: .35rem; font-size: .8rem; }
+    .dup-card strong { font-size: .85rem; word-break: break-all; }
+    .dup-card .reason { color: var(--muted); line-height: 1.35; }
+    .dup-card label { display: flex; gap: .4rem; align-items: center; font-weight: 600; }
     .adjust-panel {
       margin-top: 1rem;
       background: var(--panel);
@@ -368,7 +402,42 @@
     <div class="tabs">
       <button type="button" class="active" data-tab="photos" id="tabPhotos">Fotos bearbeiten</button>
       <button type="button" data-tab="export" id="tabExport">Export überwachen</button>
+      <button type="button" data-tab="duplicates" id="tabDuplicates">Dubletten</button>
     </div>
+
+    <section id="dupPanel" class="dup-panel is-hidden">
+      <div class="dup-tools">
+        <label class="field">
+          <span>Speicherort</span>
+          <select id="dupRoot">
+            <option value="photos">/photos</option>
+            <option value="export">/export</option>
+          </select>
+        </label>
+        <label class="field" style="flex:1">
+          <span>Ordner</span>
+          <input type="text" id="dupPath" placeholder="leer = ganzer Speicherort, z.B. 2024/Urlaub" />
+        </label>
+        <label class="field">
+          <span>Ähnlichkeit</span>
+          <select id="dupThreshold">
+            <option value="6">Nur fast gleiche Bilder</option>
+            <option value="10" selected>Auch leichte Abweichungen</option>
+            <option value="15">Auch ähnliche Aufnahmen</option>
+          </select>
+        </label>
+        <label class="checks" style="padding-bottom:.55rem">
+          <span><input type="checkbox" id="dupRecursive" checked /> Unterordner</span>
+        </label>
+        <button type="button" id="btnDupUp">Ordner hoch</button>
+        <button type="button" class="primary" id="btnDupScan">Dubletten suchen</button>
+        <button type="button" class="danger" id="btnDupDelete" disabled>Markierte löschen</button>
+      </div>
+      <p class="hint">Verglichen werden Bildinhalt, Auflösung, Schärfe und Dateigrösse. Komprimierte WhatsApp-Kopien und die unschärfere von zwei Aufnahmen werden zum Löschen vorgeschlagen. Gelöscht wird erst, was du markiert lässt.</p>
+      <p class="status" id="dupStatus">Ordner wählen und Suche starten.</p>
+      <div class="dup-dirs" id="dupDirs"></div>
+      <div id="dupResults"></div>
+    </section>
 
     <div class="toolbar photos-only">
       <div class="field photos-only" id="dateFields">
@@ -451,7 +520,7 @@
       <input type="file" id="uploadInput" accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple />
     </div>
 
-    <div class="layout">
+    <div class="layout" id="libraryLayout">
       <aside class="panel" id="dirsPanel">
         <h2>Ordner</h2>
         <ul class="dirs" id="dirs"></ul>
@@ -1328,18 +1397,30 @@
     }
 
     function setTab(root) {
+      state.view = root;
+      document.querySelectorAll(".tabs button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tab === root);
+      });
+      const duplicates = root === "duplicates";
+      $("dupPanel").classList.toggle("is-hidden", !duplicates);
+      $("libraryLayout").classList.toggle("is-hidden", duplicates);
+      $("crumbs").classList.toggle("is-hidden", duplicates);
+      $("status").classList.toggle("is-hidden", duplicates);
+      if (duplicates) {
+        document.querySelectorAll(".photos-only").forEach((el) => el.classList.add("hidden"));
+        $("subtitle").innerHTML = "Ähnliche Fotos finden und die schwächere Kopie zum Löschen auswählen";
+        loadDupDirs();
+        return;
+      }
       state.root = root;
       state.path = "";
       state.selected = new Set();
       state.active = null;
-      document.querySelectorAll(".tabs button").forEach((b) => {
-        b.classList.toggle("active", b.dataset.tab === root);
-      });
       document.querySelectorAll(".photos-only").forEach((el) => {
         el.classList.toggle("hidden", root !== "photos");
       });
       $("dirsPanel").style.display = root === "export" ? "none" : "";
-      document.querySelector(".layout").classList.toggle("export-mode", root === "export");
+      $("libraryLayout").classList.toggle("export-mode", root === "export");
       $("subtitle").innerHTML =
         root === "photos"
           ? 'Fotos bearbeiten unter <code>/photos</code>'
@@ -1576,6 +1657,7 @@
 
     $("tabPhotos").addEventListener("click", () => setTab("photos"));
     $("tabExport").addEventListener("click", () => setTab("export"));
+    $("tabDuplicates").addEventListener("click", () => setTab("duplicates"));
 
     $("btnReload").addEventListener("click", async () => {
       await load(state.path, {
@@ -2061,6 +2143,170 @@
         });
       });
     })();
+
+    const dupState = { root: "photos", path: "", sets: [] };
+
+    function dupRootLabel() {
+      return dupState.root === "export" ? "/export" : "/photos";
+    }
+
+    function dupStatus(msg, kind = "") {
+      $("dupStatus").textContent = msg;
+      $("dupStatus").className = "status" + (kind ? " " + kind : "");
+    }
+
+    function updateDupDeleteButton() {
+      const n = document.querySelectorAll("#dupResults input[type=checkbox]:checked").length;
+      $("btnDupDelete").disabled = n === 0;
+      $("btnDupDelete").textContent = n ? `Markierte löschen (${n})` : "Markierte löschen";
+    }
+
+    async function loadDupDirs() {
+      const q = new URLSearchParams({ root: dupState.root, path: dupState.path });
+      try {
+        const res = await fetch(`/api/browse?${q}`);
+        const data = await res.json();
+        if (!res.ok) {
+          dupStatus(data.error || "Ordner nicht lesbar", "err");
+          return;
+        }
+        $("dupPath").value = dupState.path;
+        const here = dupState.path ? `${dupRootLabel()}/${dupState.path}` : dupRootLabel();
+        const buttons = (data.dirs || []).map(
+          (d) => `<button type="button" data-path="${escapeHtml(d.path)}">${escapeHtml(d.name)}</button>`
+        );
+        $("dupDirs").innerHTML = buttons.join("") || `<span class="group-hint">Keine Unterordner in ${escapeHtml(here)}</span>`;
+        $("dupDirs").querySelectorAll("button").forEach((b) => {
+          b.addEventListener("click", () => {
+            dupState.path = b.dataset.path;
+            loadDupDirs();
+          });
+        });
+      } catch (err) {
+        dupStatus(`Ordner nicht lesbar: ${err.message || err}`, "err");
+      }
+    }
+
+    function renderDupResults(sets) {
+      dupState.sets = sets || [];
+      const root = dupState.root;
+      if (!dupState.sets.length) {
+        $("dupResults").innerHTML = "";
+        updateDupDeleteButton();
+        return;
+      }
+      $("dupResults").innerHTML = dupState.sets.map((set) => `
+        <article class="dup-group">
+          <h3>Gruppe ${set.id}: ${set.count} ähnliche Fotos${set.distance ? ` · Unterschied ${set.distance}` : ""}</h3>
+          <div class="dup-row">
+            ${set.files.map((f) => `
+              <div class="dup-card ${f.suggest_delete ? "is-drop" : "is-keep"}">
+                <img src="/api/thumb?root=${encodeURIComponent(root)}&path=${encodeURIComponent(f.path)}&t=${state.cacheBust}" alt="" />
+                <div class="body">
+                  <strong>${escapeHtml(f.name)}</strong>
+                  <div>${f.width}×${f.height} · ${escapeHtml(fmtSize(f.size))}</div>
+                  <div class="reason">${escapeHtml(f.reason)}</div>
+                  <label>
+                    <input type="checkbox" data-path="${escapeHtml(f.path)}" ${f.suggest_delete ? "checked" : ""} />
+                    löschen
+                  </label>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </article>
+      `).join("");
+      $("dupResults").querySelectorAll("input[type=checkbox]").forEach((box) => {
+        box.addEventListener("change", updateDupDeleteButton);
+      });
+      updateDupDeleteButton();
+    }
+
+    $("dupRoot").addEventListener("change", () => {
+      dupState.root = $("dupRoot").value === "export" ? "export" : "photos";
+      dupState.path = "";
+      $("dupResults").innerHTML = "";
+      dupState.sets = [];
+      updateDupDeleteButton();
+      loadDupDirs();
+    });
+    $("btnDupUp").addEventListener("click", () => {
+      const parts = dupState.path.split("/").filter(Boolean);
+      parts.pop();
+      dupState.path = parts.join("/");
+      loadDupDirs();
+    });
+    $("dupPath").addEventListener("change", () => {
+      dupState.path = $("dupPath").value.trim().replace(/^\/+/, "").replace(/\\/g, "/");
+      loadDupDirs();
+    });
+    $("btnDupScan").addEventListener("click", async () => {
+      dupState.path = $("dupPath").value.trim().replace(/^\/+/, "").replace(/\\/g, "/");
+      $("btnDupScan").disabled = true;
+      dupStatus("Vergleiche Fotos… das kann bei vielen Dateien eine Weile dauern.");
+      $("dupResults").innerHTML = "";
+      try {
+        const res = await fetch("/api/duplicates", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            root: dupState.root,
+            path: dupState.path,
+            recursive: $("dupRecursive").checked,
+            threshold: parseInt($("dupThreshold").value, 10) || 10,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          dupStatus(data.error || "Suche fehlgeschlagen", "err");
+          return;
+        }
+        renderDupResults(data.sets || []);
+        const where = dupState.path ? `${dupRootLabel()}/${dupState.path}` : dupRootLabel();
+        const extra = data.error_count ? `, ${data.error_count} Datei(en) nicht lesbar` : "";
+        dupStatus(
+          data.groups
+            ? `${data.scanned} Fotos in ${where} geprüft, ${data.groups} Gruppe(n) mit Ähnlichen${extra}.`
+            : `${data.scanned} Fotos in ${where} geprüft, keine Dubletten gefunden${extra}.`,
+          "ok"
+        );
+      } catch (err) {
+        dupStatus(`Suche fehlgeschlagen: ${err.message || err}`, "err");
+      } finally {
+        $("btnDupScan").disabled = false;
+      }
+    });
+    $("btnDupDelete").addEventListener("click", async () => {
+      const paths = [...document.querySelectorAll("#dupResults input[type=checkbox]:checked")].map(
+        (box) => box.dataset.path
+      );
+      if (!paths.length) return;
+      if (!confirm(`${paths.length} Foto(s) dauerhaft von der Festplatte löschen? Das kann nicht rückgängig gemacht werden.`)) return;
+      $("btnDupDelete").disabled = true;
+      dupStatus(`Lösche ${paths.length} Datei(en)…`);
+      try {
+        const res = await fetch("/api/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ root: dupState.root, paths }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          dupStatus(data.error || data.errors?.[0]?.error || "Löschen fehlgeschlagen", "err");
+          updateDupDeleteButton();
+          return;
+        }
+        const gone = new Set(paths);
+        const sets = dupState.sets
+          .map((set) => ({ ...set, files: set.files.filter((f) => !gone.has(f.path)) }))
+          .filter((set) => set.files.length >= 2);
+        renderDupResults(sets);
+        dupStatus(`${data.deleted} Datei(en) gelöscht.`, "ok");
+      } catch (err) {
+        dupStatus(`Löschen fehlgeschlagen: ${err.message || err}`, "err");
+        updateDupDeleteButton();
+      }
+    });
 
     setTab("photos");
   </script>
