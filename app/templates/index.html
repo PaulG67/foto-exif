@@ -78,12 +78,13 @@
       font: inherit; padding: .45rem .6rem; border: 1px solid var(--line);
       border-radius: 8px; min-width: 12rem; width: 100%;
     }
-    button {
+    button, a.btn {
       font: inherit; font-weight: 600; border: none; border-radius: 10px;
       padding: .65rem 1rem; cursor: pointer; background: #fff; border: 1px solid var(--line);
+      color: inherit; text-decoration: none; display: inline-block;
     }
-    button.primary { background: var(--accent); color: #fff; border-color: transparent; }
-    button.primary:hover { background: var(--accent-hover); }
+    button.primary, a.btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
+    button.primary:hover, a.btn.primary:hover { background: var(--accent-hover); }
     button.danger {
       background: #fff5f4; color: var(--danger); border-color: #f0b4ae;
     }
@@ -431,10 +432,13 @@
           <span><input type="checkbox" id="dupRecursive" checked /> Unterordner</span>
         </label>
         <button type="button" id="btnDupUp">Ordner hoch</button>
+        <button type="button" id="btnDupPick" class="is-hidden">Ordner auf diesem PC…</button>
+        <a class="btn primary" href="/local-helper.zip">Lokale App herunterladen</a>
         <button type="button" class="primary" id="btnDupScan">Dubletten suchen</button>
         <button type="button" class="danger" id="btnDupDelete" disabled>Markierte löschen</button>
       </div>
       <p class="hint">Verglichen werden Bildinhalt, Auflösung, Schärfe und Dateigrösse. Komprimierte WhatsApp-Kopien und die unschärfere von zwei Aufnahmen werden zum Löschen vorgeschlagen. Gelöscht wird erst, was du markiert lässt.</p>
+      <p class="hint" id="dupLocalHint">Für Fotos auf diesem PC: <strong>Lokale App herunterladen</strong>, die Zip entpacken und <strong>start.bat</strong> doppelklicken. Das Fenster offen lassen, dann hier den Speicherort «Dieser PC» wählen. Die Web-App bleibt auf dem Server; gelöscht wird nur, was du bestätigst.</p>
       <p class="status" id="dupStatus">Ordner wählen und Suche starten.</p>
       <div class="dup-dirs" id="dupDirs"></div>
       <div id="dupResults"></div>
@@ -642,6 +646,7 @@
     </section>
   </div>
 
+  <script src="/static/local-dup.js"></script>
   <script>
     const state = {
       root: "photos",
@@ -2145,7 +2150,7 @@
       });
     })();
 
-    const dupState = { root: "photos", path: "", sets: [] };
+    const dupState = { root: "photos", path: "", sets: [], localMode: "" };
 
     function normalizeDupPath(raw) {
       let path = String(raw || "").trim().replace(/\\/g, "/");
@@ -2186,10 +2191,22 @@
       $("btnDupDelete").textContent = n ? `Markierte löschen (${n})` : "Markierte löschen";
     }
 
+    function dupThumb(f) {
+      if (f.previewUrl) return f.previewUrl;
+      if (dupState.root === "disk" && dupState.localMode === "bridge") {
+        return `${LocalDup.bridge}/thumb?path=${encodeURIComponent(f.path)}`;
+      }
+      return `/api/thumb?root=${encodeURIComponent(dupState.root)}&path=${encodeURIComponent(f.path)}&t=${state.cacheBust}`;
+    }
+
     async function loadDupDirs() {
+      if (dupState.root === "disk" && dupState.localMode !== "bridge") return;
       const q = new URLSearchParams({ root: dupState.root, path: dupState.path });
+      const url = dupState.root === "disk"
+        ? `${LocalDup.bridge}/browse?path=${encodeURIComponent(dupState.path)}`
+        : `/api/browse?${q}`;
       try {
-        const res = await fetch(`/api/browse?${q}`);
+        const res = await fetch(url);
         const data = await res.json();
         if (!res.ok) {
           dupStatus(data.error || "Ordner nicht lesbar", "err");
@@ -2229,7 +2246,7 @@
           <div class="dup-row">
             ${set.files.map((f) => `
               <div class="dup-card ${f.suggest_delete ? "is-drop" : "is-keep"}">
-                <img src="/api/thumb?root=${encodeURIComponent(root)}&path=${encodeURIComponent(f.path)}&t=${state.cacheBust}" alt="" />
+                <img src="${dupThumb(f)}" alt="" />
                 <div class="body">
                   <strong>${escapeHtml(f.name)}</strong>
                   <div>${f.width}×${f.height} · ${escapeHtml(fmtSize(f.size))}</div>
@@ -2250,17 +2267,74 @@
       updateDupDeleteButton();
     }
 
+    function showLocalHints(on) {
+      $("btnDupPick").classList.toggle("is-hidden", !on);
+    }
+
+    async function activateLocalPc() {
+      showLocalHints(true);
+      dupState.path = "";
+      dupState.dirHandle = null;
+      const up = await LocalDup.ping();
+      if (up) {
+        dupState.localMode = "bridge";
+        dupState.path = "C:";
+        $("dupPath").value = "C:";
+        dupStatus("Helfer auf diesem PC ist aktiv. Unterordner von C:\\ wählen oder einen Pfad eintragen.");
+        loadDupDirs();
+        return;
+      }
+      dupState.localMode = "browser";
+      $("dupDirs").innerHTML = "";
+      dupStatus("Die lokale App läuft auf diesem PC noch nicht. «Lokale App herunterladen», Zip entpacken, start.bat starten und «Dieser PC» danach erneut wählen.", "err");
+    }
+
     $("dupRoot").addEventListener("change", () => {
       const value = $("dupRoot").value;
       dupState.root = value === "export" || value === "disk" ? value : "photos";
-      dupState.path = dupState.root === "disk" ? "C:" : "";
+      dupState.localMode = "";
+      dupState.dirHandle = null;
+      dupState.path = "";
       $("dupPath").placeholder = dupState.root === "disk"
         ? "C:/ oder ein Unterordner, z.B. C:/Users/paul/Pictures"
         : "leer = ganzer Speicherort, z.B. 2024/Urlaub";
       $("dupResults").innerHTML = "";
       dupState.sets = [];
       updateDupDeleteButton();
+      if (dupState.root === "disk") {
+        activateLocalPc();
+        return;
+      }
+      showLocalHints(false);
       loadDupDirs();
+    });
+    $("btnDupPick").addEventListener("click", async () => {
+      if (window.showDirectoryPicker && window.isSecureContext) {
+        try {
+          const dir = await showDirectoryPicker({ mode: "readwrite", id: "foto-exif-local" });
+          dupState.dirHandle = dir;
+          dupState.localMode = "browser";
+          dupState.path = dir.name;
+          $("dupPath").value = dir.name;
+          $("dupDirs").innerHTML = "";
+          dupStatus(`Ordner «${dir.name}» auf diesem PC. «Dubletten suchen» vergleicht ihn hier im Browser.`);
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          dupStatus(`Ordner nicht geöffnet: ${err.message || err}`, "err");
+          return;
+        }
+      }
+      const up = await LocalDup.ping();
+      if (up) {
+        dupState.localMode = "bridge";
+        dupState.path = dupState.path && dupState.path.includes(":") ? dupState.path : "C:";
+        $("dupPath").value = dupState.path;
+        dupStatus("Helfer aktiv. Ordner wählen oder Pfad eintragen, z.B. C:\\Bilder");
+        loadDupDirs();
+        return;
+      }
+      dupStatus("Der Browser darf den Ordner über diese Adresse nicht selbst öffnen. «Lokale App herunterladen», Zip entpacken, start.bat starten, danach «Dieser PC» erneut wählen.", "err");
     });
     $("btnDupUp").addEventListener("click", () => {
       dupState.path = dupParentPath(dupState.path);
@@ -2276,7 +2350,30 @@
       dupStatus("Vergleiche Fotos… das kann bei vielen Dateien eine Weile dauern.");
       $("dupResults").innerHTML = "";
       try {
-        const res = await fetch("/api/duplicates", {
+        if (dupState.root === "disk" && dupState.localMode === "browser") {
+          if (!dupState.dirHandle) {
+            dupStatus("Zuerst «Ordner auf diesem PC…» wählen.", "err");
+            return;
+          }
+          const data = await LocalDup.scanHandle(dupState.dirHandle, {
+            recursive: $("dupRecursive").checked,
+            threshold: parseInt($("dupThreshold").value, 10) || 10,
+            onProgress: (n, total, name) => dupStatus(`Lies ${n} / ${total}: ${name}`),
+          });
+          renderDupResults(data.sets || []);
+          const extra = data.error_count ? `, ${data.error_count} Datei(en) nicht lesbar` : "";
+          dupStatus(
+            data.groups
+              ? `${data.scanned} Fotos auf diesem PC geprüft, ${data.groups} Gruppe(n)${extra}.`
+              : `${data.scanned} Fotos auf diesem PC geprüft, keine Dubletten gefunden${extra}.`,
+            "ok"
+          );
+          return;
+        }
+        const endpoint = dupState.root === "disk" && dupState.localMode === "bridge"
+          ? `${LocalDup.bridge}/duplicates`
+          : "/api/duplicates";
+        const res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2315,7 +2412,38 @@
       $("btnDupDelete").disabled = true;
       dupStatus(`Lösche ${paths.length} Datei(en)…`);
       try {
-        const res = await fetch("/api/delete", {
+        if (dupState.root === "disk" && dupState.localMode === "browser") {
+          const byPath = new Map();
+          for (const set of dupState.sets) for (const file of set.files) byPath.set(file.path, file);
+          let deleted = 0;
+          const errors = [];
+          for (const filePath of paths) {
+            const file = byPath.get(filePath);
+            try {
+              if (!file?.parent) throw new Error("Datei nicht mehr geöffnet");
+              await file.parent.removeEntry(file.fileName);
+              deleted += 1;
+            } catch (err) {
+              errors.push(err.message || String(err));
+            }
+          }
+          if (!deleted) {
+            dupStatus(errors[0] || "Löschen fehlgeschlagen", "err");
+            updateDupDeleteButton();
+            return;
+          }
+          const gone = new Set(paths);
+          const sets = dupState.sets
+            .map((set) => ({ ...set, files: set.files.filter((f) => !gone.has(f.path)) }))
+            .filter((set) => set.files.length >= 2);
+          renderDupResults(sets);
+          dupStatus(`${deleted} Datei(en) auf diesem PC gelöscht.` + (errors.length ? ` ${errors.length} Fehler.` : ""), errors.length ? "err" : "ok");
+          return;
+        }
+        const endpoint = dupState.root === "disk" && dupState.localMode === "bridge"
+          ? `${LocalDup.bridge}/delete`
+          : "/api/delete";
+        const res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ root: dupState.root, paths }),

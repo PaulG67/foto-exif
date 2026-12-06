@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import string
+import zipfile
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -125,6 +126,54 @@ def create_app() -> Flask:
     @app.get("/")
     def index():
         return render_template("index.html")
+
+    @app.get("/local-helper.zip")
+    def local_helper_zip():
+        base = Path(__file__).resolve().parents[1]
+        bridge = base / "local_bridge.py"
+        duplicates = Path(__file__).resolve().parent / "duplicates.py"
+        if not bridge.is_file() or not duplicates.is_file():
+            abort(404)
+        bat = (
+            "@echo off\r\n"
+            "cd /d \"%~dp0\"\r\n"
+            "title Foto-exif lokal\r\n"
+            "echo Foto-exif liest die Fotos auf diesem PC. Die Web-App bleibt auf dem Server.\r\n"
+            "echo Dieses Fenster offen lassen. Beenden mit Strg+C.\r\n"
+            "echo.\r\n"
+            "where py >nul 2>&1\r\n"
+            "if errorlevel 1 (\r\n"
+            "  echo Python 3 fehlt. Installer: https://www.python.org/downloads/\r\n"
+            "  echo Beim Setup \"Add python.exe to PATH\" aktivieren.\r\n"
+            "  pause\r\n"
+            "  exit /b 1\r\n"
+            ")\r\n"
+            "py -3 -c \"import PIL\" >nul 2>&1\r\n"
+            "if errorlevel 1 (\r\n"
+            "  echo Installiere Pillow ...\r\n"
+            "  py -3 -m pip install --disable-pip-version-check Pillow\r\n"
+            "  if errorlevel 1 (\r\n"
+            "    echo Pillow konnte nicht installiert werden.\r\n"
+            "    pause\r\n"
+            "    exit /b 1\r\n"
+            "  )\r\n"
+            ")\r\n"
+            "py -3 local_bridge.py\r\n"
+            "echo.\r\n"
+            "pause\r\n"
+        )
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.write(bridge, "foto-exif-lokal/local_bridge.py")
+            archive.write(duplicates, "foto-exif-lokal/duplicates.py")
+            archive.writestr("foto-exif-lokal/start.bat", bat)
+        buf.seek(0)
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name="foto-exif-lokal.zip",
+            mimetype="application/zip",
+        )
 
     @app.get("/api/browse")
     def browse():
